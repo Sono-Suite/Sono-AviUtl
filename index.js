@@ -8,11 +8,12 @@ const { Readable } = require("stream")
 const { pipeline } = require("stream/promises")
 
 const aviutlDir = path.join(process.env.ProgramData || "C:\\ProgramData", "aviutl2")
+const installDir = path.join(process.env.ProgramFiles || "C:\\Program Files", "aviutl2")
 const pluginDir = path.join(aviutlDir, "Plugin")
 const languageDir = path.join(aviutlDir, "Language")
-const configPath = path.join(aviutlDir, "aviutl2.conf")
+const configPath = path.join(aviutlDir, "aviutl2.ini")
 
-const aviutlUrl = "https://spring-fragrance.mints.ne.jp/aviutl/AviUtl2_v2.1.9_setup.exe"
+const aviutlUrl = "https://spring-fragrance.mints.ne.jp/aviutl/AviUtl2_v2.1.22_setup.exe"
 const mp4ExporterUrl = "https://apps.esugo.net/aviutl2-mp4exporter/releases/MP4Exporter_1.0.1.zip"
 const englishUrl = "https://raw.githubusercontent.com/aviutl2/aviutl2_community_translation/main/locales/community_en.aul2"
 
@@ -21,9 +22,54 @@ const headers = {
 }
 
 const ask = async function (rl, question) {
-    let answer = await rl.question(question)
-    answer = answer.trim().toLowerCase()
+    const answer = (await rl.question(question)).trim().toLowerCase()
     return answer == "y" || answer == "yes"
+}
+
+const powershell = function (command, env = {}) {
+    execFileSync("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$ErrorActionPreference = 'Stop'; ${command}`
+    ], {
+        stdio: "inherit",
+        env: { ...process.env, ...env }
+    })
+}
+
+const isAdmin = function () {
+    const result = execFileSync("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"
+    ], { encoding: "utf8", windowsHide: true })
+
+    return result.trim().toLowerCase() == "true"
+}
+
+const elevate = function () {
+    console.log("Requesting administrator privileges...")
+
+    powershell(
+        "$p = Start-Process -FilePath $env:SONO_NODE -ArgumentList ('\"' + $env:SONO_SCRIPT + '\"') -Verb RunAs -WorkingDirectory $env:SONO_CWD -Wait -PassThru; exit $p.ExitCode",
+        {
+            SONO_NODE: process.execPath,
+            SONO_SCRIPT: path.resolve(__filename),
+            SONO_CWD: process.cwd()
+        }
+    )
+}
+
+const checkAviutlClosed = function () {
+    const tasks = execFileSync("tasklist.exe", [
+        "/FI", "IMAGENAME eq aviutl2.exe", "/FO", "CSV", "/NH"
+    ], { encoding: "utf8", windowsHide: true })
+
+    if (/^"aviutl2\.exe",/im.test(tasks)) {
+        throw new Error("Close AviUtl2 before running the installer")
+    }
 }
 
 const download = async function (url, destination) {
@@ -49,11 +95,11 @@ const download = async function (url, destination) {
     let lastUpdate = 0
 
     const update = function () {
+        if (!process.stdout.isTTY) return
+
         const elapsed = Math.max((Date.now() - start) / 1000, 0.001)
         const speed = (downloaded / elapsed / 1024 / 1024).toFixed(2)
         const currentMB = (downloaded / 1024 / 1024).toFixed(2)
-
-        if (!process.stdout.isTTY) return
 
         readline.clearLine(process.stdout, 0)
         readline.cursorTo(process.stdout, 0)
@@ -62,19 +108,15 @@ const download = async function (url, destination) {
             const progress = Math.min(downloaded / total, 1)
             const percentage = (progress * 100).toFixed(1)
             const totalMB = (total / 1024 / 1024).toFixed(2)
-
             const width = 30
             const filled = Math.floor(progress * width)
-
             const bar = "█".repeat(filled) + "░".repeat(width - filled)
 
             process.stdout.write(
                 `[${bar}] ${percentage}% | ${currentMB}/${totalMB} MB | ${speed} MB/s`
             )
         } else {
-            process.stdout.write(
-                `${currentMB} MB | ${speed} MB/s`
-            )
+            process.stdout.write(`${currentMB} MB | ${speed} MB/s`)
         }
     }
 
@@ -92,25 +134,21 @@ const download = async function (url, destination) {
     try {
         await pipeline(stream, fs.createWriteStream(destination))
 
-        update()
-
-        if (process.stdout.isTTY) {
-            process.stdout.write("\n")
+        if (downloaded == 0) {
+            throw new Error("Downloaded file is empty")
         }
 
+        update()
+        console.log(process.stdout.isTTY ? "" : `${downloaded} bytes received`)
         console.log(`Downloaded ${path.basename(destination)}`)
     } catch (error) {
-        if (process.stdout.isTTY) {
-            process.stdout.write("\n")
-        }
-
+        if (process.stdout.isTTY) process.stdout.write("\n")
         fs.rmSync(destination, { force: true })
-
         throw error
     }
 }
 
-const getRelease = async function (repo, pattern) {
+const getRelease = async function (repo, patterns) {
     const response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
         headers: {
             ...headers,
@@ -129,30 +167,16 @@ const getRelease = async function (repo, pattern) {
         throw new Error(`Invalid release for ${repo}`)
     }
 
-    const asset = release.assets.find(asset => pattern.test(asset.name))
+    for (const pattern of patterns) {
+        const asset = release.assets.find(asset => pattern.test(asset.name))
 
-    if (!asset || !asset.browser_download_url) {
-        throw new Error(`Could not find a compatible release for ${repo}`)
+        if (asset && asset.browser_download_url) {
+            console.log(`Found ${asset.name}`)
+            return asset.browser_download_url
+        }
     }
 
-    console.log(`Found ${asset.name}`)
-
-    return asset.browser_download_url
-}
-
-const powershell = function (command, env = {}) {
-    execFileSync("powershell.exe", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `$ErrorActionPreference = 'Stop'; ${command}`
-    ], {
-        stdio: "inherit",
-        env: {
-            ...process.env,
-            ...env
-        }
-    })
+    throw new Error(`Could not find a compatible release for ${repo}`)
 }
 
 const extract = function (file, destination) {
@@ -168,9 +192,7 @@ const extract = function (file, destination) {
 }
 
 const findFile = function (directory, filename) {
-    const files = fs.readdirSync(directory, {
-        withFileTypes: true
-    })
+    const files = fs.readdirSync(directory, { withFileTypes: true })
 
     for (const file of files) {
         const filePath = path.join(directory, file.name)
@@ -189,10 +211,24 @@ const findFile = function (directory, filename) {
     return null
 }
 
+const checkBinary = function (file) {
+    const fd = fs.openSync(file, "r")
+
+    try {
+        const magic = Buffer.alloc(2)
+
+        if (fs.readSync(fd, magic, 0, 2, 0) != 2 || magic.toString("ascii") != "MZ") {
+            throw new Error(`Invalid Windows binary: ${path.basename(file)}`)
+        }
+    } finally {
+        fs.closeSync(fd)
+    }
+}
+
 const installAviutl = async function (tmpDir, force) {
     const locations = [
-        path.join(aviutlDir, "aviutl2.exe"),
-        path.join(process.env.ProgramFiles || "C:\\Program Files", "aviutl2", "aviutl2.exe")
+        path.join(installDir, "aviutl2.exe"),
+        path.join(aviutlDir, "aviutl2.exe")
     ]
 
     if (!force && locations.some(location => fs.existsSync(location))) {
@@ -203,24 +239,28 @@ const installAviutl = async function (tmpDir, force) {
     const setupPath = path.join(tmpDir, "aviutl2_setup.exe")
 
     await download(aviutlUrl, setupPath)
+    checkBinary(setupPath)
 
     console.log("Installing AviUtl...")
 
     execFileSync(setupPath, [
-        "/VERYSILENT",
-        "/SUPPRESSMSGBOXES",
-        "/NORESTART"
-    ], {
-        stdio: "inherit"
-    })
+        "-L",
+        "-S",
+        "-I",
+        installDir
+    ], { stdio: "inherit" })
 
-    console.log("AviUtl installer finished")
+    if (!fs.existsSync(path.join(installDir, "aviutl2.exe"))) {
+        throw new Error("AviUtl installation could not be verified")
+    }
+
+    console.log("Installed AviUtl")
 }
 
 const installPlugin = async function (tmpDir, name, filename, getUrl, force) {
     const destination = path.join(pluginDir, filename)
 
-    if (fs.existsSync(destination) && !force) {
+    if (!force && fs.existsSync(destination)) {
         console.log(`${name} is already installed`)
         return
     }
@@ -230,9 +270,7 @@ const installPlugin = async function (tmpDir, name, filename, getUrl, force) {
     const zipPath = path.join(tmpDir, `${filename}.zip`)
     const extractPath = path.join(tmpDir, filename)
 
-    const url = await getUrl()
-
-    await download(url, zipPath)
+    await download(await getUrl(), zipPath)
 
     extract(zipPath, extractPath)
 
@@ -242,104 +280,122 @@ const installPlugin = async function (tmpDir, name, filename, getUrl, force) {
         throw new Error(`Could not find ${filename}`)
     }
 
+    checkBinary(file)
     fs.copyFileSync(file, destination)
 
     console.log(`Installed ${name}`)
 }
 
-const installJapaneseLocale = function () {
-    console.log("Installing Japanese language support...")
-
-    powershell(
-        "Add-WindowsCapability -Online -Name Language.Basic~~~ja-JP~0.0.1.0"
-    )
-
-    console.log("Setting system locale to Japanese...")
-
-    powershell("Set-WinSystemLocale -SystemLocale ja-JP")
-
-    console.log("Restart Windows to apply the system locale")
-}
-
-const configureAviutl = function () {
-    console.log("Configuring AviUtl...")
-
-    let config = ""
-
-    if (fs.existsSync(configPath)) {
-        config = fs.readFileSync(configPath, "utf8")
-
-        fs.copyFileSync(configPath, `${configPath}.bak`)
-    }
-
-    const lines = config.split(/\r?\n/)
-
-    let section = lines.findIndex(line => {
-        return line.trim().toLowerCase() == "[aviutl2]"
-    })
-
-    if (section == -1) {
-        section = lines.length
-        lines.push("[aviutl2]")
-    }
-
-    const settings = {
-        Language: '"English"',
-        FPS: "60"
-    }
-
-    for (const key in settings) {
-        let found = false
-
-        for (let i = section + 1; i < lines.length; i++) {
-            const line = lines[i].trim()
-
-            if (line.startsWith("[")) {
-                break
-            }
-
-            const property = line.split("=")[0].trim()
-
-            if (property.toLowerCase() == key.toLowerCase()) {
-                lines[i] = `${key}=${settings[key]}`
-                found = true
-            }
-        }
-
-        if (!found) {
-            lines.splice(section + 1, 0, `${key}=${settings[key]}`)
-        }
-    }
-
-    fs.writeFileSync(configPath, lines.join("\r\n"), "utf8")
-
-    console.log("AviUtl configured")
-}
-
 const installEnglish = async function (tmpDir, force) {
     const destination = path.join(languageDir, "community_en.aul2")
 
-    if (fs.existsSync(destination) && !force) {
+    if (!force && fs.existsSync(destination)) {
         console.log("English translation is already installed")
         return
     }
 
-    console.log("Installing English translation...")
-
     const file = path.join(tmpDir, "community_en.aul2")
 
     await download(englishUrl, file)
-
     fs.copyFileSync(file, destination)
 
     console.log("Installed English translation")
 }
 
-const main = async function () {
-    if (process.platform != "win32") {
-        throw new Error("This installer only supports Windows")
+const setConfig = function (lines, section, key, value) {
+    let index = lines.findIndex(line => {
+        return line.trim().toLowerCase() == `[${section.toLowerCase()}]`
+    })
+
+    if (index == -1) {
+        if (lines[lines.length - 1] != "") {
+            lines.push("")
+        }
+
+        lines.push(`[${section}]`, `${key}=${value}`)
+        return
     }
 
+    let found = false
+
+    for (let i = index + 1; i < lines.length; i++) {
+        const line = lines[i].trim()
+
+        if (line.startsWith("[")) {
+            break
+        }
+
+        const property = line.split("=")[0].trim()
+
+        if (property.toLowerCase() == key.toLowerCase()) {
+            lines[i] = `${key}=${value}`
+            found = true
+        }
+    }
+
+    if (!found) {
+        lines.splice(index + 1, 0, `${key}=${value}`)
+    }
+}
+
+const configureAviutl = function () {
+    checkAviutlClosed()
+    console.log("Configuring AviUtl...")
+
+    fs.mkdirSync(aviutlDir, { recursive: true })
+
+    // Preserve the original bytes of unrelated INI entries.
+    let config = fs.existsSync(configPath) ? fs.readFileSync(configPath) : Buffer.alloc(0)
+    let encoding = "latin1"
+    let bom = Buffer.alloc(0)
+
+    if (config.subarray(0, 3).equals(Buffer.from([0xEF, 0xBB, 0xBF]))) {
+        bom = config.subarray(0, 3)
+        config = config.subarray(3)
+    } else if (config.subarray(0, 2).equals(Buffer.from([0xFF, 0xFE]))) {
+        bom = config.subarray(0, 2)
+        config = config.subarray(2)
+        encoding = "utf16le"
+    } else if (config.includes(0)) {
+        throw new Error("Unsupported INI encoding; configuration was not changed")
+    }
+
+    const original = config.toString(encoding)
+    const newline = original.includes("\r\n") || !original.includes("\n") ? "\r\n" : "\n"
+    const lines = original.split(/\r?\n/)
+
+    setConfig(lines, "Translate", "Language", "community_en")
+    setConfig(lines, "Edit", "ProjectVideoRate", "60")
+    setConfig(lines, "Edit", "ProjectVideoScale", "1")
+
+    if (fs.existsSync(configPath)) {
+        fs.copyFileSync(configPath, `${configPath}.${Date.now()}.bak`)
+    }
+
+    fs.writeFileSync(configPath, Buffer.concat([
+        bom,
+        Buffer.from(lines.join(newline), encoding)
+    ]))
+
+    console.log("Default language: English")
+    console.log("Default frame rate: 60 FPS")
+    console.log("AviUtl configured")
+}
+
+const installJapaneseLocale = function () {
+    console.log("Installing Japanese basic language support...")
+
+    powershell(
+        "$cap = 'Language.Basic~~~ja-JP~0.0.1.0'; if ((Get-WindowsCapability -Online -Name $cap).State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap }"
+    )
+
+    console.log("Setting system locale to Japanese...")
+    powershell("Set-WinSystemLocale -SystemLocale ja-JP")
+
+    console.log("Restart Windows to apply the system locale")
+}
+
+const main = async function () {
     const rl = readlinePromises.createInterface({
         input: process.stdin,
         output: process.stdout
@@ -356,7 +412,11 @@ const main = async function () {
         }
 
         const force = await ask(rl, "Overwrite existing installations? (y/n): ")
-        const japanese = await ask(rl, "Install Japanese language support and change system locale? (y/n): ")
+        const japanese = await ask(rl,
+            "Install Japanese basic language support and change system locale? (y/n): "
+        )
+
+        checkAviutlClosed()
 
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sono-aviutl-"))
 
@@ -370,10 +430,10 @@ const main = async function () {
             "L-SMASH Works",
             "lwinput.aui2",
             async () => {
-                return await getRelease(
-                    "Mr-Ojii/L-SMASH-Works-Auto-Builds",
+                return await getRelease("Mr-Ojii/L-SMASH-Works-Auto-Builds", [
+                    /_Mr-Ojii_vimeo\.zip$/i,
                     /_vimeo\.zip$/i
-                )
+                ])
             },
             force
         )
@@ -408,7 +468,7 @@ const main = async function () {
                     retryDelay: 1000
                 })
             } catch (error) {
-                console.warn(`Failed to remove ${tmpDir}`)
+                console.warn(`Failed to remove ${tmpDir}: ${error.message}`)
             }
         }
 
@@ -420,50 +480,21 @@ const main = async function () {
     }
 }
 
-const isAdmin = function () {
-    try {
-        execFileSync("fltmc.exe", [], {
-            stdio: "ignore",
-            windowsHide: true
-        })
-
-        return true
-    } catch {
-        return false
-    }
-}
-
-const elevate = function () {
-    console.log("Requesting administrator privileges...")
-
-    execFileSync("powershell.exe", [
-        "-NoProfile",
-        "-Command",
-        "Start-Process -FilePath $env:SONO_NODE -ArgumentList ('\"' + $env:SONO_SCRIPT + '\"') -Verb RunAs -WorkingDirectory $env:SONO_CWD"
-    ], {
-        stdio: "inherit",
-        env: {
-            ...process.env,
-            SONO_NODE: process.execPath,
-            SONO_SCRIPT: path.resolve(__filename),
-            SONO_CWD: process.cwd()
-        }
-    })
-}
-
 if (process.platform != "win32") {
     console.error("This installer only supports Windows")
     process.exitCode = 1
-} else if (!isAdmin()) {
+} else {
     try {
-        elevate()
+        if (!isAdmin()) {
+            elevate()
+        } else {
+            main().catch(error => {
+                console.error(error)
+                process.exitCode = 1
+            })
+        }
     } catch (error) {
-        console.error("Could not obtain administrator privileges")
+        console.error("Could not start installer:", error.message)
         process.exitCode = 1
     }
-} else {
-    main().catch(error => {
-        console.error(error)
-        process.exitCode = 1
-    })
 }
