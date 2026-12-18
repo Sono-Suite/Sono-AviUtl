@@ -284,7 +284,7 @@ const configureAviutl = function () {
     }
 
     const settings = {
-        Language: '"English [Edit]"',
+        Language: '"English"',
         FPS: "60"
     }
 
@@ -385,6 +385,8 @@ const main = async function () {
             async () => mp4ExporterUrl,
             force
         )
+
+        await installEnglish(tmpDir, force)
 
         configureAviutl()
 
