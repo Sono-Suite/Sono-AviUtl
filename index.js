@@ -418,7 +418,50 @@ const main = async function () {
     }
 }
 
-main().catch(error => {
-    console.error(error)
+const isAdmin = function () {
+    try {
+        execFileSync("fltmc.exe", [], {
+            stdio: "ignore",
+            windowsHide: true
+        })
+
+        return true
+    } catch {
+        return false
+    }
+}
+
+const elevate = function () {
+    console.log("Requesting administrator privileges...")
+
+    execFileSync("powershell.exe", [
+        "-NoProfile",
+        "-Command",
+        "Start-Process -FilePath $env:SONO_NODE -ArgumentList ('\"' + $env:SONO_SCRIPT + '\"') -Verb RunAs -WorkingDirectory $env:SONO_CWD"
+    ], {
+        stdio: "inherit",
+        env: {
+            ...process.env,
+            SONO_NODE: process.execPath,
+            SONO_SCRIPT: path.resolve(__filename),
+            SONO_CWD: process.cwd()
+        }
+    })
+}
+
+if (process.platform != "win32") {
+    console.error("This installer only supports Windows")
     process.exitCode = 1
-})
+} else if (!isAdmin()) {
+    try {
+        elevate()
+    } catch (error) {
+        console.error("Could not obtain administrator privileges")
+        process.exitCode = 1
+    }
+} else {
+    main().catch(error => {
+        console.error(error)
+        process.exitCode = 1
+    })
+}
