@@ -2,6 +2,7 @@
   "name": "sono-utils",
   "version": "1.0.0",
   "main": "index.js",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "build": "node build.js"
   },
